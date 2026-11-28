@@ -1,3 +1,6 @@
+import {matchesM10Snapshot} from '../transfusion/client';
+import type {M10Snapshot} from '../transfusion/types';
+import {transfusionFluidProjection,isTransfusionSource,fluidSourceKey,type FluidSource} from './transfusionFluidProjection';
 import type {Catalog,Evidence} from '../api/rf2Client';
 import {record} from '../demo/evidencePresentation';
 import {chartTiming} from '../demo/RF2FluidChart';
@@ -15,10 +18,10 @@ export const fluidRows=[
  {id:'output_crrt',label:'CRRT net removal',side:'output'}
 ] as const;
 export type FluidRow=typeof fluidRows[number]['id'];
-export interface FluidEntry {source:Evidence;row:FluidRow;amount:Fraction;start:number;end?:number;hour?:number;mappingWarning:boolean}
-export interface FluidIssue {source:Evidence;reason:string}
+export interface FluidEntry {source:FluidSource;row:FluidRow;amount:Fraction;start:number;end?:number;hour?:number;mappingWarning:boolean}
+export interface FluidIssue {source:FluidSource;reason:string}
 export const fluidCategory=(e:Evidence)=>{if(e.metadata?.chart)return e.metadata.chart.category;const c=record(record(e.fact.description).coding);return c.namespace==='clinrx.synthetic.hemodynamic-chart/v1'?String(c.code):undefined;};
-const sourceKey=(e:Evidence)=>JSON.stringify([e.repository,e.fact.kind,e.fact.id,e.fact.revision]);
+const sourceKey=fluidSourceKey;
 const rowFor=(s:string)=>s==='output_crrt_net'?'output_crrt':fluidRows.some(r=>r.id===s)?s as FluidRow:undefined;
 const isSummary=(s:string)=>['net_balance_reported','urine_total_reported','balance_total_reported'].includes(s);
 export function chartWindow(day:string,hour:string,offset:string){
@@ -31,10 +34,10 @@ export function offsetMinutes(offset:string){const sign=offset[0]==='-'?-1:1;ret
 export function hourLabel(start:number,hour:number,offset:string){const stamp=(t:number)=>new Date(t+offsetMinutes(offset)*60000).toISOString().slice(11,16);return stamp(start+hour*3600000)+'–'+stamp(start+(hour+1)*3600000);}
 export function sumEntries(entries:readonly FluidEntry[]):Fraction{return entries.reduce((sum,e)=>plus(sum,e.amount),zero());}
 export const quantityText=(entries:readonly FluidEntry[])=>entries.length?formatNumber(sumEntries(entries)):'—';
-export function dailyFluidModel(catalog:Catalog,requested:{patient:string;encounter:string;start:string;end:string},repository:string){
+export function dailyFluidModel(catalog:Catalog,requested:{patient:string;encounter:string;start:string;end:string},repository:string,blood?:M10Snapshot){
  const empty={valid:false,entries:[] as FluidEntry[],issues:[] as FluidIssue[],summaries:[] as Evidence[],effluent:[] as Evidence[],outside:[] as Evidence[],unallocated:[] as FluidEntry[],intake:zero(),output:zero(),net:zero(),fullDayConfirmed:false as const};
  const a=Date.parse(requested.start),b=Date.parse(requested.end);
- if(b-a!==86400000||catalog.repository!==repository||!renalBedsideModel(catalog.combined,requested,catalog).valid)return empty;
+ if(b-a!==86400000||catalog.repository!==repository||!renalBedsideModel(catalog.combined,requested,catalog).valid||blood&&!matchesM10Snapshot(blood,requested,{repository,cutoff:catalog.cutoff.fact_watermark},true))return empty;
  const accepted:FluidEntry[]=[],issues:FluidIssue[]=[],summaries:Evidence[]=[],effluent:Evidence[]=[],outside:Evidence[]=[];
  for(const e of catalog.items){
   if(e.fact.kind!=='circulatory_event'||e.metadata?.note||e.superseded)continue;
@@ -53,11 +56,18 @@ export function dailyFluidModel(catalog:Catalog,requested:{patient:string;encoun
   const h=Math.floor((t.a-a)/3600000),hourEnd=a+(h+1)*3600000;
   accepted.push({source:e,row,amount:volume,start:t.a,end:t.kind==='interval'?t.b:undefined,hour:t.kind==='point'||t.b!<=hourEnd?h:undefined,mappingWarning:unit.status!=='assessed'});
  }
+ if(blood){
+  const projected=transfusionFluidProjection(blood,catalog.items.filter(e=>fluidCategory(e)==='input_blood'),a,b);
+  issues.push(...projected.issues);
+  for(let i=accepted.length-1;i>=0;i--)if(projected.blocked.has(sourceKey(accepted[i].source)))accepted.splice(i,1);
+  for(const entry of projected.entries){const h=Math.floor((entry.start-a)/3600000);accepted.push({...entry,row:'input_blood',hour:entry.end===undefined||entry.end<=a+(h+1)*3600000?h:undefined,mappingWarning:false});}
+ }
  // Without collection/line independence, overlapping intervals in one category
  // cannot be combined. Exclude the whole ambiguous pair rather than picking one.
  const ambiguous=new Set<string>();
  for(let i=0;i<accepted.length;i++)for(let j=i+1;j<accepted.length;j++){
   const x=accepted[i],y=accepted[j];if(x.row!==y.row)continue;
+  if(isTransfusionSource(x.source)&&isTransfusionSource(y.source)&&x.source.fact.data.delivery_id!==y.source.fact.data.delivery_id)continue;
   const overlap=x.end!==undefined&&y.end!==undefined?Math.max(x.start,y.start)<Math.min(x.end,y.end):x.end===undefined&&y.end===undefined?x.start===y.start:x.end!==undefined?y.start>=x.start&&y.start<x.end:x.start>=y.start&&x.start<y.end!;
   if(overlap){ambiguous.add(sourceKey(x.source));ambiguous.add(sourceKey(y.source));}
  }

@@ -1,0 +1,11 @@
+import {useEffect,useRef,useState} from 'react';
+import type {M10Item,M10Snapshot,M10Transport} from '../transfusion/types';
+
+export function FluidTransfusionSource({source,snapshot,transport,trigger,onClose}:{source:M10Item;snapshot:M10Snapshot;transport:Pick<M10Transport,'history'>;trigger:HTMLButtonElement;onClose:()=>void}){
+ const dialog=useRef<HTMLDialogElement>(null),[history,setHistory]=useState<M10Item[]>([]),[error,setError]=useState(''),[next,setNext]=useState<number|null>(0),[busy,setBusy]=useState(false);
+ const scope={repository:snapshot.repository,reference:{kind:source.fact.kind,id:source.fact.id,version:source.fact.revision},cutoff:typeof snapshot.cutoff==='number'?snapshot.cutoff:snapshot.cutoff.fact_watermark,review_end:snapshot.review_end,limit:128};
+ const generation=useRef(0);
+ async function more(offset:number){const ticket=++generation.current;setBusy(true);try{const r=await transport.history({...scope,offset});if(ticket!==generation.current)return;setHistory(prior=>offset?[...prior,...r.items]:r.items);setNext(typeof r.next_offset==='number'?r.next_offset:null);}catch{if(ticket===generation.current)setError('Source history could not be confirmed. The exact retained source remains below.');}finally{if(ticket===generation.current)setBusy(false);}}
+ useEffect(()=>{dialog.current?.showModal();void more(0);return()=>{generation.current++;trigger.focus();};},[]);
+ return <dialog ref={dialog} aria-label="Blood product source and history" onCancel={onClose}><h3>Blood product source and history</h3><button type="button" onClick={onClose}>Close source</button><p>Automatically included from Hematology. This is the original delivery source; no second fluid record was saved.</p><p>{source.fact.id} / {source.fact.revision}</p><pre>{JSON.stringify(source.fact,null,2)}</pre><p>SHA-256 {source.digest}</p>{busy&&<p role="status">Loading source history…</p>}{error&&<p role="alert">{error}</p>}{history.map(item=><details key={item.fact.revision}><summary>Revision {item.fact.revision}</summary><pre>{JSON.stringify(item.fact,null,2)}</pre></details>)}{next!==null&&next>0&&<button type="button" disabled={busy} onClick={()=>void more(next)}>Load more source history</button>}</dialog>;
+}

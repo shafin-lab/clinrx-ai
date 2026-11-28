@@ -1,6 +1,6 @@
 // @vitest-environment-options {"url":"http://127.0.0.1:5238/"}
 import {afterAll,afterEach,beforeAll,expect,it,vi} from 'vitest';
-import {act,fireEvent,render,screen,within} from '@testing-library/react';
+import {act,fireEvent,render,screen,within,waitFor} from '@testing-library/react';
 import fixture from './fixtures/rf2-api.json';
 import renalFixture from './fixtures/renalFluid.json';
 import {RF2Client,type Catalog,type Evidence} from '../src/api/rf2Client';
@@ -123,4 +123,54 @@ it('requires a newly confirmed day after the shared source cutoff changes',async
 });
 it('shows partial urine source minutes and does not carry running net into empty hours',async()=>{
  const c=await catalog();c.items=[entry(c,'in','input_iv','100'),entry(c,'zero','output_urine','0','2026-10-08T09:00:00Z','2026-10-08T09:15:00Z')];const t={catalog:vi.fn().mockResolvedValue(c),history:vi.fn().mockResolvedValue([])};render(<DailyFluidChart patient={requested.patient} encounter={requested.encounter} reviewStart={requested.start} repository={c.repository} current transport={t}/>);await screen.findByRole('region',{name:'Hourly 24-hour input output chart'});expect(screen.getByText('15 / 60 min · partial')).toBeInTheDocument();const running=screen.getByRole('row',{name:/Running recorded net/});expect(within(running).getAllByText('+100')).toHaveLength(3);expect(within(running).getAllByText('—')).toHaveLength(22);
+});
+
+function bloodSnapshot(c:Catalog,changes:Record<string,unknown>={}){
+ const item={fact:{kind:'transfusion_administration',id:'blood-1',revision:'1',binding:{target:{patient_id:requested.patient,encounter_id:requested.encounter}},data:{record_status:'recorded',delivery_id:'delivery-1',grain:'individual',status:'completed',product:{family:'prbc',preparation:'PRBC'},occurred:{status:'known',precision:'instant',value:'2026-10-08T09:00:00Z'},amounts:[{dimension:'volume',value:'500',unit:'mL',basis:'actual administered'}],...changes}},digest:'blood-digest',canonical_fact:'{}',ingestion:1};
+ return {repository:c.repository,cutoff:c.cutoff,patient_id:requested.patient,encounter_id:requested.encounter,review_start:requested.start,review_end:requested.end,items:[item],totals:{groups:[{dimension:'volume',records:[{kind:item.fact.kind,id:item.fact.id,version:'1'}]}],excluded:[],spanning:[]},evidence:[],execution_enabled:false as const};
+}
+it('includes actual transfusion volume automatically without writing another fluid record',async()=>{
+ const c=await catalog(),blood=bloodSnapshot(c),before=JSON.stringify([c,blood]);const m=dailyFluidModel(c,requested,c.repository,blood);
+ expect(formatNumber(m.intake)).toBe('500');expect(m.entries.filter(e=>e.row==='input_blood')).toHaveLength(1);expect(m.entries[0].source.fact.id).toBe('blood-1');expect(JSON.stringify([c,blood])).toBe(before);
+});
+it('counts an exact linked transfusion and fluid chart entry only once',async()=>{
+ const c=await catalog(),fluid=entry(c,'blood-chart','input_blood','500'),blood=bloodSnapshot(c);c.items=[fluid];
+ blood.items.push({fact:{kind:'fluid_administration_link',id:'link-1',revision:'1',binding:fluid.fact.binding,data:{record_status:'recorded',relationship:'same_delivery',matched_volume_ml:'500',administration:{reference:{kind:'transfusion_administration',id:'blood-1',version:'1'},digest:'blood-digest'},fluid:{reference:{kind:fluid.fact.kind,id:fluid.fact.id,version:fluid.fact.revision},digest:fluid.digest}}},digest:'link-digest',canonical_fact:'{}',ingestion:1} as never);
+ const m=dailyFluidModel(c,requested,c.repository,blood);expect(formatNumber(m.intake)).toBe('500');expect(m.entries).toHaveLength(1);expect(m.entries[0].source.fact.id).toBe('blood-chart');
+});
+it('does not add uncertain, not-given, withdrawn or count-only transfusions as fluid',async()=>{
+ const c=await catalog();for(const changes of [{status:'unknown'},{status:'not_given'},{record_status:'withdrawn'},{amounts:[{dimension:'count',value:'2',unit:'units',basis:'units'}]}]){const m=dailyFluidModel(c,requested,c.repository,bloodSnapshot(c,changes));expect(m.entries).toHaveLength(0);}
+});
+it('withholds possible duplicate blood-chart volume instead of silently adding two sources',async()=>{
+ const c=await catalog();c.items=[entry(c,'unreconciled-blood','input_blood','500','2026-10-08T09:00:00Z',null)];const m=dailyFluidModel(c,requested,c.repository,bloodSnapshot(c));expect(m.entries).toHaveLength(0);expect(m.issues.some(i=>/duplicate|overlap/i.test(i.reason))).toBe(true);
+});
+it('rejects transfusion reads from a different watermark or period',async()=>{
+ const c=await catalog(),b=bloodSnapshot(c);expect(dailyFluidModel(c,requested,c.repository,{...b,cutoff:{...b.cutoff,fact_watermark:b.cutoff.fact_watermark+1}}).valid).toBe(false);expect(dailyFluidModel(c,requested,c.repository,{...b,review_end:'2026-10-08T10:00:00Z'}).valid).toBe(false);
+});
+it('reads transfusions at the daily chart cutoff and opens their exact retained history',async()=>{
+ const c=await catalog(),blood=bloodSnapshot(c),t={catalog:vi.fn().mockResolvedValue(c),history:vi.fn().mockResolvedValue([])},bt={catalog:vi.fn().mockResolvedValue(blood),history:vi.fn().mockResolvedValue({items:[blood.items[0]],next_offset:null})};
+ render(<DailyFluidChart patient={requested.patient} encounter={requested.encounter} reviewStart={requested.start} repository={c.repository} current transport={t} transfusionTransport={bt}/>);
+ await screen.findByRole('region',{name:'Hourly 24-hour input output chart'});expect(bt.catalog).toHaveBeenCalledWith(requested.start,requested.end,{repository:c.repository,cutoff:c.cutoff.fact_watermark});
+ const row=screen.getByRole('row',{name:/^Blood products/});fireEvent.click(within(row).getByText('500',{selector:'summary'}));fireEvent.click(within(row).getByRole('button',{name:/blood-1/}));expect(await screen.findByRole('dialog',{name:'Blood product source and history'})).toHaveTextContent('blood-1');await waitFor(()=>expect(bt.history).toHaveBeenCalledWith(expect.objectContaining({repository:c.repository,cutoff:c.cutoff.fact_watermark,reference:{kind:'transfusion_administration',id:'blood-1',version:'1'}})));
+});
+it('does not show partial old fluid totals when the transfusion read fails',async()=>{
+ const c=await catalog();c.items=[entry(c,'in','input_iv','100')];const t={catalog:vi.fn().mockResolvedValue(c),history:vi.fn().mockResolvedValue([])},bt={catalog:vi.fn().mockRejectedValue(Error('offline')),history:vi.fn()};render(<DailyFluidChart patient={requested.patient} encounter={requested.encounter} reviewStart={requested.start} repository={c.repository} current transport={t} transfusionTransport={bt}/>);expect(await screen.findByRole('alert')).toHaveTextContent('could not be confirmed');expect(screen.queryByRole('region',{name:'Hourly 24-hour input output chart'})).not.toBeInTheDocument();
+});
+it('withholds a stale fluid link after the transfusion is corrected instead of retaining its old volume',async()=>{
+ const c=await catalog(),fluid=entry(c,'blood-chart','input_blood','500'),blood=bloodSnapshot(c);c.items=[fluid];blood.items[0].fact.revision='2';blood.items[0].digest='corrected';blood.items[0].fact.data.amounts=[{dimension:'volume',value:'300',unit:'mL',basis:'actual administered'}];
+ blood.items.push({fact:{kind:'fluid_administration_link',id:'stale-link',revision:'1',binding:fluid.fact.binding,data:{record_status:'recorded',relationship:'same_delivery',matched_volume_ml:'500',administration:{reference:{kind:'transfusion_administration',id:'blood-1',version:'1'},digest:'blood-digest'},fluid:{reference:{kind:fluid.fact.kind,id:fluid.fact.id,version:fluid.fact.revision},digest:fluid.digest}}},digest:'link',canonical_fact:'{}',ingestion:1} as never);
+ const m=dailyFluidModel(c,requested,c.repository,blood);expect(m.entries).toHaveLength(0);expect(m.issues).toHaveLength(2);
+});
+it('does not double count aggregate transfusion quantities excluded by exact coverage',async()=>{
+ const c=await catalog(),b=bloodSnapshot(c);const aggregate=structuredClone(b.items[0]);aggregate.fact.id='aggregate';aggregate.fact.data.delivery_id='aggregate-delivery';aggregate.fact.data.grain='reported_aggregate';b.items.push(aggregate);const m=dailyFluidModel(c,requested,c.repository,b);expect(formatNumber(m.intake)).toBe('500');expect(m.entries).toHaveLength(1);
+});
+it('counts independent simultaneous transfusions and retains stopped actual volume without guessing bag volume',async()=>{
+ const c=await catalog(),b=bloodSnapshot(c,{status:'stopped'}),second=structuredClone(b.items[0]);second.fact.id='blood-2';second.fact.data.delivery_id='delivery-2';second.fact.data.amounts[0].value='150';b.items.push(second);b.totals.groups[0].records.push({kind:second.fact.kind,id:second.fact.id,version:'1'});expect(formatNumber(dailyFluidModel(c,requested,c.repository,b).intake)).toBe('650');
+});
+it('does not count a linked fluid constituent again when M10 selects its covering aggregate at a different time',async()=>{
+ const c=await catalog(),fluid=entry(c,'blood-chart','input_blood','500','2026-10-08T09:00:00Z',null),b=bloodSnapshot(c);c.items=[fluid];
+ const aggregate=structuredClone(b.items[0]);aggregate.fact.id='aggregate';aggregate.fact.data.delivery_id='aggregate-delivery';aggregate.fact.data.grain='reported_aggregate';aggregate.fact.data.occurred.value='2026-10-08T12:00:00Z';b.items.push(aggregate);
+ b.totals.groups[0].records=[{kind:aggregate.fact.kind,id:aggregate.fact.id,version:'1'}];
+ b.items.push({fact:{kind:'fluid_administration_link',id:'link',revision:'1',binding:fluid.fact.binding,data:{record_status:'recorded',relationship:'same_delivery',matched_volume_ml:'500',administration:{reference:{kind:'transfusion_administration',id:'blood-1',version:'1'},digest:'blood-digest'},fluid:{reference:{kind:fluid.fact.kind,id:fluid.fact.id,version:fluid.fact.revision},digest:fluid.digest}}},digest:'link',canonical_fact:'{}',ingestion:1} as never);
+ const m=dailyFluidModel(c,requested,c.repository,b);expect(formatNumber(m.intake)).toBe('500');expect(m.entries).toHaveLength(1);expect(m.entries[0].source.fact.id).toBe('aggregate');expect(m.issues.map(i=>i.source.fact.id)).toContain('blood-chart');
 });
