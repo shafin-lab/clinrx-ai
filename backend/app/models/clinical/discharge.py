@@ -19,7 +19,7 @@ class DischargeRecord(RecordedFactV2):
     owner: RawText | None = None
     due: RawText | None = None
     medication_reference: Reference | None = None
-    medication_decision: Literal['continue', 'stop', 'completed', 'review_required'] | None = None
+    medication_decision: Literal['continue', 'stop', 'hold', 'completed', 'review_required'] | None = None
     title: RawText
     narrative: Annotated[str, Field(min_length=1, max_length=16384)]
     source_identity: LaboratorySourceIdentity

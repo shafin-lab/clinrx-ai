@@ -133,3 +133,18 @@ test('withholds a conflicting pair of independently recorded handover states', (
   expect(model.complete).toBe(false);
   expect(model.records).toHaveLength(2);
 });
+
+test('keeps the Patient overview transition summary on the selected ICU-to-ward plan',async()=>{
+ const before=window.location.href;try{window.history.replaceState(null,'','?transition=transfer-01');render(<DischargeSummary {...inputs()} current guarded={false} onOpen={()=>{}}/>);expect(await screen.findByText('ICU to ward transfer · Ward 3')).toBeVisible();expect(screen.queryByText('Home discharge · Home')).toBeNull();}finally{window.history.replaceState(null,'',before);}
+});
+
+test('pins confirmed older antimicrobial history in the transition review identity',async()=>{
+ const {medicationHistoryIdentity}=await import('../src/discharge/useTransitionMedicationHistory');const p=inputs(),c=p.catalog!;
+ const item={fact:{kind:'antimicrobial_order',id:'old-rx',revision:'1',binding:{target:{patient_id:requested.patient,encounter_id:requested.encounter}},antimicrobial:{raw_display:'Meropenem'},domain_bindings:[]},ingestion:{repository_id:c.repository,ingestion_sequence:1},expected_digest:'a'.repeat(64),inclusion:'in_window'} as any;
+ const history={identity:medicationHistoryIdentity(p.bundle),items:[item],confirmed:true,coverage:'seven-day' as const};const first=dischargeModel({...p,medicationHistory:history});expect(first.historyConfirmed).toBe(true);expect(first.pins).toEqual(expect.arrayContaining([expect.objectContaining({expected_digest:item.expected_digest})]));
+ expect(dischargeModel({...p,medicationHistory:{...history,coverage:'selected-period'}}).identity).not.toBe(first.identity);
+ const changed={...item,expected_digest:'b'.repeat(64)};expect(dischargeModel({...p,medicationHistory:{...history,items:[changed]}}).identity).not.toBe(first.identity);
+ expect(dischargeModel({...p,medicationHistory:{...history,identity:'other-snapshot'}}).historyConfirmed).toBe(false);
+ expect(dischargeModel({...p,medicationHistory:{...history,identity:'other-snapshot'}}).complete).toBe(false);
+ expect(dischargeModel({...p,medicationHistory:{...history,items:[{...item,ingestion:null}]}}).complete).toBe(false);
+});

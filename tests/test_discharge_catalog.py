@@ -40,3 +40,16 @@ def test_discharge_catalog_and_resolve_keep_original_revision(ws):
     assert [item['fact']['revision'] for item in exact_history] == ['1']
     assert earlier['fact']['state'] == 'planned'
     assert latest['fact']['state'] == 'accepted'
+
+
+def test_medication_hold_is_an_exact_source_decision():
+    raw = endocrine('m21-medication-hold')
+    for field in ('nutrition', 'category', 'change_state', 'linked_sources'):
+        raw.pop(field, None)
+    raw.update(kind='discharge_record', category='reconciliation', transition_id='transfer-01',
+               transition='icu_to_ward', destination='Medical ward 3', state='confirmed',
+               medication_reference={'kind': 'medication_order', 'id': 'rx', 'version': '1'},
+               medication_decision='hold', title='Recorded hold', narrative='Hold recorded by the transfer clinician.')
+    fact = DischargeRecord.model_validate(raw)
+    assert fact.medication_decision == 'hold'
+    assert fact.medication_reference.version == '1'
