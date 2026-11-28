@@ -6,26 +6,31 @@ import {sourceTime, sourceStatus} from '../neurological/model';
 import {record} from '../demo/evidencePresentation';
 import {laboratoryCollection} from '../clinicalEvidence/laboratoryDisplay';
 import {laboratoryResultText} from '../gastrointestinal/laboratoryPresentation';
-import {microReference, recordSummary} from '../antibioticWorkflow/patientModel';
+import {microReference} from '../antibioticWorkflow/patientModel';
 import {DeviceWorkspace} from '../devices/DeviceWorkspace';
 import {transitionLabel, useDischargeModel, words, type Inputs} from './model';
+import {TransitionMedicationTable} from './TransitionMedicationTable';
+import {useTransitionMedicationHistory} from './useTransitionMedicationHistory';
 import './discharge.css';
 
 type Props = Inputs & {current: boolean; guarded: boolean};
 const tabs = ['Summary', 'Medications', 'Care & follow-up', 'Review & handover'] as const;
 
 export function DischargeSummary(props: Props & {onOpen: () => void}) {
-  const model = useDischargeModel(props);
+  const medicationHistory=useTransitionMedicationHistory(props.bundle,props.current);
+  const model = useDischargeModel({...props,medicationHistory},new URLSearchParams(window.location.search).get('transition')??'');
   const saved = useSourcePinnedReview('M21', model.valid ? props.catalog : undefined, props.requested);
   const reviews = saved.reviews.filter(review => review.snapshot.context?.transitionId === model.planId);
-  const changed = props.current && model.complete && !!reviews[0] && !model.matches(reviews[0]);
+  const changed = props.current && model.complete && !!medicationHistory?.confirmed && !!reviews[0] && !model.matches(reviews[0]);
   return <section className="m21-card" aria-label="Discharge and transfer summary">
     <h3>Discharge &amp; transfer</h3>
     {props.current && model.valid && model.planValid ? <>
       <p>{transitionLabel(model.plan!.fact.transition)} · {String(model.plan!.fact.destination)}</p>
       {model.handover ? <p>Recorded handover status · {words(model.handover.fact.state)} · {sourceTime(model.handover)}</p> : <p>Handover not documented.</p>}
+      {!medicationHistory?.confirmed?<p>Medication history is loading or unconfirmed.</p>:medicationHistory.coverage==='selected-period'&&<p>Earlier antimicrobial history is not confirmed in this view.</p>}
+      {model.medications.unresolved>0&&<p>{model.medications.unresolved} medication reconciliation items need review.</p>}
       {changed && <p role="status">Transition review needed · Evidence changed.</p>}
-      {reviews[0] && !changed && model.complete && <p>Review saved · {reviews[0].draft.reviewer}</p>}
+      {reviews[0] && !changed && model.complete && !!medicationHistory?.confirmed && <p>Review saved · {reviews[0].draft.reviewer}</p>}
     </> : <p>{model.valid && !model.plans.length ? 'No documented discharge or transfer plan.' : 'Transition evidence unconfirmed.'}</p>}
     <button type="button" disabled={props.guarded} onClick={props.onOpen}>Open Discharge &amp; transfer</button>
   </section>;
@@ -33,11 +38,12 @@ export function DischargeSummary(props: Props & {onOpen: () => void}) {
 
 export function DischargeWorkspace(props: Props & {onRefresh: () => Promise<void>}) {
   const [selectedPlan, setPlan] = useState(() => new URLSearchParams(window.location.search).get('transition') ?? '');
-  const model = useDischargeModel(props, selectedPlan);
+  const medicationHistory=useTransitionMedicationHistory(props.bundle,props.current);
+  const model = useDischargeModel({...props,medicationHistory}, selectedPlan);
   const [tab, setTab] = useState<typeof tabs[number]>('Summary');
   const saved = useSourcePinnedReview('M21', model.valid ? props.catalog : undefined, props.requested);
   const reviews = saved.reviews.filter(review => review.snapshot.context?.transitionId === model.planId);
-  const confirmed = props.current && model.complete;
+  const confirmed = props.current && model.complete && !!medicationHistory?.confirmed;
   const [client] = useState(() => new RF2Client());
   const [selected, select] = useState<{source: Evidence; identity: string}>();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -128,16 +134,7 @@ export function DischargeWorkspace(props: Props & {onRefresh: () => Promise<void
           <details><summary>Devices and procedures · Encounter history</summary><DeviceWorkspace state={props.devices}/></details>
         </section>
       </>}
-      {tab === 'Medications' && <section className="m21-card"><h3>Medication reconciliation</h3>{transitionRecords('reconciliation')}
-        <details open><summary>Recorded antimicrobial prescriptions and administrations</summary>
-          {!model.microConfirmed ? <p>Medication retrieval unconfirmed.</p> :
-            model.microItems.filter(item => String(item.fact.kind).startsWith('antimicrobial_')).map(item => <article key={stable(microReference(item))}>
-              <p>{recordSummary(item)}</p><details><summary>Original medication record · {item.fact.id} · revision {item.fact.revision}</summary><pre>{JSON.stringify(item.fact, null, 2)}</pre></details>
-            </article>)}
-        </details>
-        <details><summary>Other medication orders and administrations</summary>{model.sources.filter(source =>
-          ['medication_order', 'medication_administration'].includes(source.fact.kind)).map(evidence)}</details>
-      </section>}
+      {tab === 'Medications' && <section className="m21-card"><TransitionMedicationTable model={model.medications} confirmed={confirmed} historyLoading={!medicationHistory} historyError={medicationHistory?.error} historyCoverage={medicationHistory?.coverage}/><details><summary>All recorded reconciliation notes</summary>{transitionRecords('reconciliation')}</details></section>}
       {tab === 'Care & follow-up' && <><section className="m21-card"><h3>Care to continue</h3>{transitionRecords('care')}</section>
         <section className="m21-card"><h3>Pending results and follow-up</h3>{transitionRecords('pending')}</section></>}
       {tab === 'Review & handover' && <section className="m21-card"><h3>Documented handover</h3>{transitionRecords('handover')}
