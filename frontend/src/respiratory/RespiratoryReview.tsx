@@ -6,13 +6,14 @@ import type {ReviewScope,SavedReview} from '../clinical/savedReviewStore';
 import type {RespiratoryReviewSummary} from './RespiratoryBedsideOverview';
 interface Draft {reviewer:string;rationale:string;nextReview:string;findings:string;gaps:string;plan:string;action:string}
 const empty=():Draft=>({reviewer:'',rationale:'',nextReview:'',findings:'',gaps:'',plan:'',action:'review'});
-export function RespiratoryReview({catalog,signature,identity=signature,summarySignature=signature,current,requested,evidence,onSummary}:{catalog?:Catalog;signature:string;identity?:string;summarySignature?:string;current:boolean;requested:{patient:string;encounter:string;start:string;end:string};evidence:Evidence[];onSummary?:(summary:RespiratoryReviewSummary|undefined)=>void}){
+export function RespiratoryReview({catalog,signature,identity=signature,summarySignature=signature,current,requested,evidence,onSummary,onReviewNeeded}:{catalog?:Catalog;signature:string;identity?:string;summarySignature?:string;current:boolean;requested:{patient:string;encounter:string;start:string;end:string};evidence:Evidence[];onSummary?:(summary:RespiratoryReviewSummary|undefined)=>void;onReviewNeeded?:(needed:boolean)=>void}){
  const scope=useMemo<ReviewScope|undefined>(()=>catalog?{domain:'M9',patient:requested.patient,encounter:requested.encounter,repository:catalog.repository}:undefined,[catalog?.repository,requested.patient,requested.encounter]);
  const saved=useSavedReviews<Draft>(scope),snapshotPins=evidence.map(e=>({repository:e.repository,kind:e.fact.kind,id:e.fact.id,version:e.fact.revision,digest:e.digest,ingestion:e.ingestion.ingestion_sequence,cutoff:e.cutoff})),pinSetKey=reviewPinSetKey(snapshotPins),latest=useRef({current,identity});latest.current={current,identity};
  useEffect(()=>{
   const matching=current?saved.reviews.find(review=>review.snapshot.signature===signature&&sameReviewPins(review.snapshot.pins,snapshotPins)):undefined;
+  onReviewNeeded?.(current&&saved.ready&&saved.reviews.length>0&&!matching);
   onSummary?.(matching?{signature:summarySignature,reviewer:matching.draft.reviewer,rationale:matching.draft.rationale,nextReview:matching.draft.nextReview}:undefined);
- },[current,signature,summarySignature,pinSetKey,saved.reviews,onSummary]);
+ },[current,signature,summarySignature,pinSetKey,saved.reviews,saved.ready,onSummary,onReviewNeeded]);
  const [draft,setDraft]=useState(empty),[draftSignature,setDraftSignature]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
  function change(field:keyof Draft,value:string){if(!draftSignature)setDraftSignature(identity);setDraft(old=>({...old,[field]:value}));setError('');}
  async function submit(event:FormEvent){event.preventDefault();setError('');if(!current||!scope||!catalog||draftSignature!==identity){setError('The evidence changed or is unconfirmed. Start a new review of the current sources.');return;}
