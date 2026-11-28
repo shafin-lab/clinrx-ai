@@ -67,7 +67,11 @@ class AntibioticChartService(RF2Service):
         if body.predecessor and body.predecessor.kind!=fact.kind:raise EvidenceConflict()
         if body.order:
             order=repo.load_fact(Reference.model_validate(body.order.model_dump()),target=TARGET).fact
-            if order.kind!='antimicrobial_order' or order.antimicrobial.raw_display!=body.medicine or order.antimicrobial.formulation!=(body.product or None) or not order.route or order.route.raw_display!=body.route:raise EvidenceConflict()
+            if order.kind!='antimicrobial_order':raise EvidenceConflict()
+            preparation=order.antimicrobial.formulation
+            if preparation is None and order.antimicrobial.product is not None:
+                preparation=order.antimicrobial.product.raw_display
+            if order.antimicrobial.raw_display!=body.medicine or preparation!=(body.product or None) or not order.route or order.route.raw_display!=body.route:raise EvidenceConflict()
         changed_review=prior_body is not None and (body.dose_review!=prior_body.dose_review or ('dose_review' in body.model_fields_set)!=('dose_review' in prior_body.model_fields_set))
         if changed_review and not body.dose_review_amendment:
             raise EvidenceConflict()  # Original candidate context is immutable on correction.

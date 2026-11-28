@@ -1,0 +1,7 @@
+# Medication continuity in the existing antimicrobial workspace
+
+Continue the previously approved prescriptions and administrations design. One prescription owns its explicit given/held/missed/refused/not-given events. Keep multiple prescriptions for the same medicine separate. Preserve exact historical prescription references and actual doses when the prescription is corrected. Missing MAR entries remain unknown. Imported sources without a relationship are not linked by name.
+
+Use the existing M6 typed facts, authenticated seven-day history reader, manual entry/recovery flow and source-history inspection. Fix the read-only course projection to follow explicit revision chains, retain conflict boundaries and prevent historical dose revisions being counted as new deliveries. Keep the clinician interface small: a last-recorded-event summary, the existing history table with original drug/dose/route/status/reason, and explicit prescription-revision context. New administration/non-delivery entry inherits medicine/preparation/route from typed prescription facts; the actual dose stays blank.
+
+Alternatives considered: infer relationships from medicine names (would merge separate courses), or introduce a separate medication subsystem (outside this bounded correction). Reuse the approved source-linked workflow. No new dosing guidance, inferred scheduled/missed doses, database schema, clinical execution or external order transmission. All populated verification is in an isolated fictional copy; running previews and original patient stores stay untouched.
