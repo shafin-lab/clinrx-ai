@@ -124,3 +124,15 @@ it.each(['absent','explicit-null','present'] as const)('preserves acquisition %s
  render(<RespiratoryEntry catalog={c} prior={prior} current transport={{importRespiratory}} onRefresh={vi.fn().mockResolvedValue(undefined)} onClose={vi.fn()}/>);const d=screen.getByRole('dialog');fireEvent.change(within(d).getByLabelText('Source version'),{target:{value:'2'}});fireEvent.change(within(d).getByLabelText('Source correction reason'),{target:{value:'Narrative only'}});fireEvent.change(within(d).getByLabelText('Original findings or report'),{target:{value:'Corrected narrative'}});fireEvent.click(within(d).getByRole('button',{name:'Review source record'}));fireEvent.click(await within(d).findByRole('button',{name:'Confirm and save source record'}));await waitFor(()=>expect(importRespiratory).toHaveBeenCalledOnce());
  const next=importRespiratory.mock.calls[0][1] as RespiratoryRecord;expect(next.measurements).toStrictEqual(original);expect(Object.hasOwn(next.measurements.find(x=>x.concept==='pao2')!,'acquisition')).toBe(presence!=='absent');expect(stable(next.measurements)).toBe(stable(original));expect(JSON.stringify(source)).toBe(before);
 });
+
+it('restores the respiratory overview review after reload and flags changed evidence without opening its review panel',async()=>{
+ localStorage.clear();const c=await catalog();let view=render(<RespiratoryWorkspace {...props(c)}/>);fireEvent.click(screen.getByRole('button',{name:'Review patient'}));
+ for(const [label,value] of [['Reviewer','Reload reviewer'],['Assessment and reasoning','Persisted bedside assessment'],['Next review or follow-up','After next result']])fireEvent.change(screen.getByLabelText(label),{target:{value}});
+ fireEvent.click(screen.getByRole('button',{name:'Save respiratory review'}));await within(screen.getByRole('region',{name:'Respiratory assessment and plan'})).findByText('Persisted bedside assessment');view.unmount();
+ view=render(<RespiratoryWorkspace {...props(c)}/>);const summary=screen.getByRole('region',{name:'Respiratory assessment and plan'});
+ expect(screen.getByRole('tab',{name:'Overview'})).toHaveAttribute('aria-selected','true');
+ expect(await within(summary).findByText('Persisted bedside assessment')).toBeVisible();
+ const changed=structuredClone(c);changed.respiratory_records![0].digest='b'.repeat(64);view.rerender(<RespiratoryWorkspace {...props(changed)}/>);
+ expect(await within(summary).findByText('Evidence changed · Review needed')).toBeVisible();expect(within(summary).queryByText('Persisted bedside assessment')).toBeNull();
+ view.rerender(<RespiratoryWorkspace {...props(changed)} current={false}/>);expect(within(summary).getByText('Evidence unconfirmed')).toBeVisible();
+});
