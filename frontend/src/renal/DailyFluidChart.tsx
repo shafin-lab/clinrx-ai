@@ -1,3 +1,7 @@
+import {M10Client} from '../transfusion/client';
+import type {M10Snapshot,M10Item,M10Transport} from '../transfusion/types';
+import {isTransfusionSource,type FluidSource} from './transfusionFluidProjection';
+import {FluidTransfusionSource} from './FluidTransfusionSource';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {RF2Client,type Catalog,type Evidence} from '../api/rf2Client';
 import {PatientSourceDialog,type SourceSelection} from '../demo/PatientSourceDialog';
@@ -7,29 +11,33 @@ import {formatNumber,minus} from './chartArithmetic';
 import '../demo/patientOverview.css';
 
 type Transport=Pick<RF2Client,'catalog'|'history'>;
-type Props={patient:string;encounter:string;reviewStart:string;repository?:string;sharedCutoff?:number;current:boolean;active?:boolean;transport?:Transport;onExpand?:()=>void};
-export function DailyFluidChart({patient,encounter,reviewStart,repository,sharedCutoff,current,active=true,transport:provided,onExpand}:Props){
+type Props={patient:string;encounter:string;reviewStart:string;repository?:string;sharedCutoff?:number;current:boolean;active?:boolean;transport?:Transport;transfusionTransport?:Pick<M10Transport,'catalog'|'history'>;onExpand?:()=>void};
+export function DailyFluidChart({patient,encounter,reviewStart,repository,sharedCutoff,current,active=true,transport:provided,transfusionTransport:providedBlood,onExpand}:Props){
+ const [defaultBlood]=useState(()=>new M10Client()),bloodTransport=providedBlood??defaultBlood,bloodEnabled=!!providedBlood||import.meta.env.VITE_SYNTHETIC_M10==='true';
+ const [blood,setBlood]=useState<M10Snapshot>(),[bloodSource,setBloodSource]=useState<{source:M10Item;trigger:HTMLButtonElement}>();
  const [defaultTransport]=useState(()=>new RF2Client()),transport=provided??defaultTransport;
  const [day,setDay]=useState(reviewStart.slice(0,10)),[startHour,setStartHour]=useState('08'),[offset,setOffset]=useState(reviewStart.endsWith('Z')?'+00:00':reviewStart.slice(-6));
  const [catalog,setCatalog]=useState<Catalog>(),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reload,setReload]=useState(0),[selection,setSelection]=useState<SourceSelection>();
- const cache=useRef<{key:string;catalog?:Catalog;error:string}|undefined>(undefined);
+ const cache=useRef<{key:string;catalog?:Catalog;blood?:M10Snapshot;error:string}|undefined>(undefined);
  const latestRequest=useRef('');
  const generation=useRef(0),scroller=useRef<HTMLDivElement>(null),heading=useRef<HTMLHeadingElement>(null);
  const period=useMemo(()=>{try{return chartWindow(day,startHour,offset);}catch{return undefined;}},[day,startHour,offset]);
  useEffect(()=>{
   const ticket=++generation.current;if(!active||!current||!repository||!period){setBusy(false);return;}
   const key=JSON.stringify([patient,encounter,repository,sharedCutoff,period.start,period.end,reload]);
-  if(cache.current?.key===key){setCatalog(cache.current.catalog);setError(cache.current.error);setBusy(false);return;}
-  latestRequest.current=key;setBusy(true);setError('');setCatalog(undefined);setSelection(undefined);
-  void transport.catalog(period.start,period.end).then(c=>{
-   if(!dailyFluidModel(c,{patient,encounter,start:period.start,end:period.end},repository).valid)throw Error('Chart scope mismatch');
-   if(latestRequest.current===key)cache.current={key,catalog:c,error:''};if(ticket===generation.current)setCatalog(c);
+  if(cache.current?.key===key){setCatalog(cache.current.catalog);setBlood(cache.current.blood);setError(cache.current.error);setBusy(false);return;}
+  latestRequest.current=key;setBusy(true);setError('');setCatalog(undefined);setBlood(undefined);setBloodSource(undefined);setSelection(undefined);
+  void transport.catalog(period.start,period.end).then(async c=>{
+   const blood=bloodEnabled?await bloodTransport.catalog(period.start,period.end,{repository,cutoff:c.cutoff.fact_watermark}):undefined;
+   if(!dailyFluidModel(c,{patient,encounter,start:period.start,end:period.end},repository,blood).valid)throw Error('Chart scope mismatch');
+   if(latestRequest.current===key)cache.current={key,catalog:c,blood,error:''};if(ticket===generation.current){setCatalog(c);setBlood(blood);}
   }).catch(()=>{const message='The selected 24-hour chart could not be confirmed. No older day or different patient was substituted.';if(latestRequest.current===key)cache.current={key,error:message};if(ticket===generation.current)setError(message);}).finally(()=>{if(ticket===generation.current)setBusy(false);});
   return()=>{generation.current++;};
- },[patient,encounter,repository,sharedCutoff,current,active,period,transport,reload]);
- const model=useMemo(()=>catalog&&period?dailyFluidModel(catalog,{patient,encounter,start:period.start,end:period.end},repository??''):undefined,[catalog,period,patient,encounter,repository]);
+ },[patient,encounter,repository,sharedCutoff,current,active,period,transport,reload,bloodEnabled,bloodTransport]);
+ const model=useMemo(()=>catalog&&period?dailyFluidModel(catalog,{patient,encounter,start:period.start,end:period.end},repository??'',blood):undefined,[catalog,period,patient,encounter,repository,blood]);
  const usable=current&&active&&!busy&&!error&&!!model?.valid&&!!period;
- function inspect(entries:readonly FluidEntry[],button:HTMLButtonElement){if(!usable||!catalog||!entries.length)return;setSelection({catalog,evidence:entries[0].source,label:entries.length===1?'Original fluid entry':`Original fluid entry · ${entries.length} contributors (inspect all below)`,trigger:button});}
+ function inspectSource(source:FluidSource,button:HTMLButtonElement,label='Original fluid entry'){if(!usable||!catalog)return;if(isTransfusionSource(source)){setBloodSource({source,trigger:button});return;}setSelection({catalog,evidence:source,label,trigger:button});}
+ function inspect(entries:readonly FluidEntry[],button:HTMLButtonElement){if(!usable||!catalog||!entries.length)return;if(isTransfusionSource(entries[0].source)){inspectSource(entries[0].source,button);return;}setSelection({catalog,evidence:entries[0].source as Evidence,label:entries.length===1?'Original fluid entry':`Original fluid entry · ${entries.length} contributors (inspect all below)`,trigger:button});}
  const urineCoverage=(entries:FluidEntry[])=>{
   if(!entries.length||entries[0].row!=='output_urine'||entries[0].hour===undefined)return '';
   if(entries.some(e=>e.end===undefined))return 'Interval not established';
@@ -53,11 +61,13 @@ export function DailyFluidChart({patient,encounter,reviewStart,repository,shared
    <div className="m8-fluid-grid" ref={scroller} tabIndex={0} role="region" aria-label="Hourly 24-hour input output chart" aria-describedby="m8-hour-help" onKeyDown={e=>{if(e.target===e.currentTarget&&['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();e.currentTarget.scrollLeft+=e.key==='ArrowRight'?90:-90;}}}><table><caption>Recorded volume by hour · UTC{offset} · totals are partial</caption><thead><tr><th scope="col">Volume · mL</th>{Array.from({length:24},(_,h)=><th key={h} scope="col">{hourLabel(period.a,h,offset)}</th>)}<th scope="col">Across hours</th><th scope="col">Recorded total</th></tr></thead><tbody>{fluidRows.map(row=>{const entries=model.entries.filter(e=>e.row===row.id);return <tr key={row.id} className={row.id==='output_urine'?'m8-urine-row':''}><th scope="row">{row.label}</th>{Array.from({length:24},(_,h)=>cell(entries.filter(e=>e.hour===h),row.label+' '+hourLabel(period.a,h,offset)))}{cell(entries.filter(e=>e.hour===undefined),row.label+' across hours')}<td className="m8-total-cell">{quantityText(entries)}</td></tr>;})}
    {['input','output','net','cumulative'].map(kind=><tr className="m8-summary-row" key={kind}><th scope="row">{kind==='input'?'Recorded intake':kind==='output'?'Recorded output':kind==='net'?'Recorded net':'Running recorded net'}</th>{Array.from({length:24},(_,h)=>{const es=model.entries.filter(e=>e.hour!==undefined&&(kind==='cumulative'?e.hour<=h:e.hour===h)),ins=es.filter(e=>e.row.startsWith('input_')),outs=es.filter(e=>e.row.startsWith('output_'));return <td key={h}>{es.length&&(kind!=='cumulative'||model.entries.some(e=>e.hour===h))?kind==='input'?quantityText(ins):kind==='output'?quantityText(outs):sign(minus(sumEntries(ins),sumEntries(outs)))+formatNumber(minus(sumEntries(ins),sumEntries(outs))):'—'}</td>;})}<td>{kind==='cumulative'?'Not allocated':kind==='input'?quantityText(model.unallocated.filter(e=>e.row.startsWith('input_'))):kind==='output'?quantityText(model.unallocated.filter(e=>e.row.startsWith('output_'))):model.unallocated.length?formatNumber(minus(sumEntries(model.unallocated.filter(e=>e.row.startsWith('input_'))),sumEntries(model.unallocated.filter(e=>e.row.startsWith('output_'))))):'—'}</td><td>{kind==='input'?quantityText(model.entries.filter(e=>e.row.startsWith('input_'))):kind==='output'?quantityText(model.entries.filter(e=>e.row.startsWith('output_'))):model.entries.length?sign(model.net)+formatNumber(model.net):'—'}</td></tr>)}</tbody></table></div>
    <p className="m7-caption">— = no eligible recorded volume, not zero. 0 = a documented zero. Across-hour collections enter the day total once and are not split into invented hourly volumes. Urine source minutes show recorded interval coverage, not confirmed collection completeness. Running hourly balance excludes unallocated intervals and is not carried into empty hours.</p>
+   {model.entries.some(e=>isTransfusionSource(e.source))&&<p className="m7-caption">Actual blood-product volume is included automatically from Hematology. An exactly reconciled fluid entry is counted once.</p>}
    {model.entries.some(e=>e.mappingWarning)&&<p className="m7-caption">* Volume unit displayed through the explicit mL/L mapping; original unit-mapping uncertainty is retained. This is recorded-chart arithmetic, not a validated treatment input.</p>}
-   {model.issues.length>0&&<details className="m8-fluid-issues"><summary>Excluded or unresolved entries ({model.issues.length})</summary>{model.issues.map(({source,reason})=><div key={source.fact.id+source.fact.revision}><p>{reason}</p><button className="m7-text-button" type="button" onClick={event=>setSelection({catalog:catalog!,evidence:source,label:'Excluded fluid source',trigger:event.currentTarget})}>Inspect {source.fact.id} / {source.fact.revision}</button></div>)}</details>}
+   {model.issues.length>0&&<details className="m8-fluid-issues"><summary>Excluded or unresolved entries ({model.issues.length})</summary>{model.issues.map(({source,reason})=><div key={source.fact.id+source.fact.revision}><p>{reason}</p><button className="m7-text-button" type="button" onClick={event=>inspectSource(source,event.currentTarget,'Excluded fluid source')}>Inspect {source.fact.id} / {source.fact.revision}</button></div>)}</details>}
    {excluded('Source-reported summaries',model.summaries,'Retained separately. Never added to individual volume entries.')}{excluded('Gross CRRT effluent',model.effluent,'Not counted as patient net fluid removal.')}{excluded('Outside this day',model.outside,'These collections are not part of this selected day.')}
    <details className="m8-fluid-issues"><summary>Daily source scope and calculation limits</summary><p>Repository {catalog?.repository} · cutoff {catalog?.cutoff.fact_watermark}. No admission-to-date balance, estimated insensible losses, irrigation adjustment or medication-volume reconciliation is inferred. Full-day completeness cannot be certified by these legacy source contracts.</p></details>
   </>}
+  {usable&&bloodSource&&blood&&<FluidTransfusionSource source={bloodSource.source} snapshot={blood} transport={bloodTransport} trigger={bloodSource.trigger} onClose={()=>setBloodSource(undefined)}/>}
   {selection&&<PatientSourceDialog selection={selection} transport={transport} current={usable} onClose={()=>setSelection(undefined)}/>}
  </section>;
 }

@@ -191,3 +191,34 @@ it('retains INR source units and withholds a latest label when collection times 
  expect(within(card).getByText('Collection time not recorded',{exact:true})).toBeInTheDocument();
  expect(JSON.stringify(catalog.laboratory_reports)).toBe(original);
 });
+
+it('shows mapped sodium from different report component IDs as one specimen trend without changing either report',async()=>{
+ const catalog=await load();catalog.items=[];
+ const report=(id:string,label:string,component:string,value:string,at:string,specimen='Serum',unit='mmol/L')=>courseEvidence(catalog,id,'laboratory',{kind:'laboratory_report',source_identity:{issuer_namespace:'local',source_report_id:id,source_version:'1'},specimen:{specimen_type:{raw_display:specimen}},report_status:'final',change_state:id==='older'?'corrected':'original',times:{collected:{status:'known',precision:'instant',value:at},reported:{status:'unknown'},available:{status:'unknown'}},components:[{source_component_id:component,test_code:{namespace:'local',code:component,raw_display:label},mapped_concept:'sodium',result:{kind:'numeric',comparator:'=',raw_value:value,unit:{raw_display:unit}}}]});
+ catalog.laboratory_reports=[report('older','SODIUM','old-na','142','2026-10-08T09:00:00Z'),report('newer','Sodium','new-na','138','2026-10-08T09:10:00Z')];const before=JSON.stringify(catalog);
+ const m=patientOverviewModel(catalog,config);expect(m.findings).toHaveLength(1);expect(m.findings[0].records).toHaveLength(2);
+ render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.getAllByRole('heading',{name:/^sodium$/i})).toHaveLength(1);expect(screen.getByText('Recorded trend: 142 → 138 mmol/L')).toBeVisible();expect(screen.getByText(/Final · Corrected report/)).toBeInTheDocument();expect(JSON.stringify(catalog)).toBe(before);
+});
+it('keeps different specimens, units and repeated components separate even with the same displayed analyte name',async()=>{
+ const catalog=await load();catalog.items=[];
+ const report=(id:string,specimen:string,unit:string,values:string[])=>courseEvidence(catalog,id,'laboratory',{kind:'laboratory_report',source_identity:{issuer_namespace:'local',source_report_id:id,source_version:'1'},specimen:{specimen_type:{raw_display:specimen}},report_status:'final',times:{collected:{status:'known',precision:'instant',value:'2026-10-08T09:00:00Z'},reported:{status:'unknown'},available:{status:'unknown'}},components:values.map((value,n)=>({source_component_id:'na-'+n,test_code:{raw_display:'Sodium'},mapped_concept:'sodium',result:{kind:'numeric',raw_value:value,unit:{raw_display:unit}}}))});
+ catalog.laboratory_reports=[report('serum','Serum','mmol/L',['138','139']),report('urine','Urine','mmol/L',['40']),report('different-unit','Serum','mg/dL',['318'])];
+ const m=patientOverviewModel(catalog,config);expect(m.findings).toHaveLength(4);expect(m.findings.flatMap(f=>f.componentRecords?[...f.componentRecords.values()].map(c=>c.result?.raw_value):[])).toEqual(expect.arrayContaining(['138','139','40','318']));
+ render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.getAllByRole('heading',{name:'Sodium'})).toHaveLength(4);expect(screen.queryByText(/Recorded trend:/)).not.toBeInTheDocument();
+});
+it('does not show a numeric trend for tied collection times or missing units',async()=>{
+ const catalog=await load();catalog.items=[];
+ const make=(id:string,unit:string|null)=>courseEvidence(catalog,id,'laboratory',{kind:'laboratory_report',source_identity:{issuer_namespace:'local',source_report_id:id,source_version:'1'},specimen:{specimen_type:{raw_display:'Serum'}},report_status:'final',times:{collected:{status:'known',precision:'instant',value:'2026-10-08T09:00:00Z'},reported:{status:'unknown'},available:{status:'unknown'}},components:[{source_component_id:id,test_code:{raw_display:'Sodium'},mapped_concept:'sodium',result:{kind:'numeric',raw_value:'138',unit:unit?{raw_display:unit}:null}}]});
+ catalog.laboratory_reports=[make('tie-a','mmol/L'),make('tie-b','mmol/L')];render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.queryByText(/Recorded trend:/)).not.toBeInTheDocument();
+});
+it('does not imply ordering between earlier tied samples or compare results without units',async()=>{
+ const catalog=await load();catalog.items=[];
+ const make=(id:string,at:string,unit:string|null)=>courseEvidence(catalog,id,'laboratory',{kind:'laboratory_report',source_identity:{issuer_namespace:'local',source_report_id:id,source_version:'1'},specimen:{specimen_type:{raw_display:'Serum'}},report_status:'final',times:{collected:{status:'known',precision:'instant',value:at},reported:{status:'unknown'},available:{status:'unknown'}},components:[{source_component_id:id,test_code:{raw_display:'Sodium'},mapped_concept:'sodium',result:{kind:'numeric',raw_value:id==='latest'?'140':'138',unit:unit?{raw_display:unit}:null}}]});
+ catalog.laboratory_reports=[make('tie-a','2026-10-08T09:00:00Z','mmol/L'),make('tie-b','2026-10-08T09:00:00Z','mmol/L'),make('latest','2026-10-08T09:30:00Z','mmol/L')];const view=render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.queryByText(/Recorded trend:/)).not.toBeInTheDocument();view.unmount();
+ catalog.laboratory_reports=[make('unknown-a','2026-10-08T09:00:00Z',null),make('latest','2026-10-08T09:30:00Z',null)];render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.queryByText(/Recorded trend:/)).not.toBeInTheDocument();
+});
+it('retains repeated report components without matching their positions into a trend',async()=>{
+ const catalog=await load();catalog.items=[];
+ const make=(id:string,values:[string,string][])=>courseEvidence(catalog,id,'laboratory',{kind:'laboratory_report',source_identity:{issuer_namespace:'local',source_report_id:id,source_version:'1'},specimen:{specimen_type:{raw_display:'Serum'}},report_status:'final',times:{collected:{status:'known',precision:'instant',value:id==='one'?'2026-10-08T09:00:00Z':'2026-10-08T09:30:00Z'},reported:{status:'unknown'},available:{status:'unknown'}},components:values.map(([source_component_id,value])=>({source_component_id,test_code:{raw_display:'Sodium'},mapped_concept:'sodium',result:{kind:'numeric',raw_value:value,unit:{raw_display:'mmol/L'}}}))});
+ catalog.laboratory_reports=[make('one',[['A','138'],['B','140']]),make('two',[['B','141'],['A','139']])];render(<PatientOverview catalog={catalog} status="current" requested={config} guarded={false}/>);expect(screen.queryByText(/Recorded trend:/)).not.toBeInTheDocument();expect(patientOverviewModel(catalog,config).findings.flatMap(f=>[...f.componentRecords!.values()])).toHaveLength(4);
+});
