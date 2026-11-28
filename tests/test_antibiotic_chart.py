@@ -358,3 +358,28 @@ def test_split_reads_keep_all_evidence_when_combined_response_exceeds_configured
     assert identities(result.json())==identities(original['micro'])
     for name in ('items','laboratory_reports','respiratory_records','gastrointestinal_records'):assert renal[name]==original['renal'][name]
     assert len(shared.content)<=limit and len(result.content)<=limit
+
+def test_imported_product_display_links_delivery_and_non_delivery_without_losing_the_exact_order(case):
+    from tests.test_patient_state_v2 import facts, TARGET
+    from app.models.clinical.recorded_v2 import RecordedConcept
+    client, app = case
+    original = facts()[-1]
+    raw = original.model_dump(mode='json')
+    raw.update(route={'raw_display':'IV'})
+    raw['antimicrobial']['formulation'] = None
+    raw['antimicrobial']['product'] = {'raw_display':'Imported preparation'}
+    order = type(original).model_validate(raw)
+    with transaction(app.core.state.dependencies.engine) as repo:
+        repo.append_fact(order, target=TARGET)
+    repository = catalog(client)['renal']['repository']
+    reference = order.reference.model_dump(mode='json')
+    for mode in ('given', 'held', 'missed'):
+        body = draft(repository)
+        body.update(mode=mode, medicine=order.antimicrobial.raw_display, product='Imported preparation', route='IV', order=reference)
+        if mode != 'given': body.update(amount=None, unit=None, dose_detail=None)
+        response = post(client, 'save', body)
+        assert response.status_code == 200, response.text
+        assert response.json()['fact']['domain_bindings'][0]['exact'] == reference
+    wrong = draft(repository)
+    wrong.update(medicine=order.antimicrobial.raw_display, product='Different preparation', route='IV', order=reference)
+    assert post(client, 'save', wrong).status_code == 409
