@@ -1,0 +1,4 @@
+import {key,pin,type Evidence} from '../api/rf2Client';
+import {timeLabel,type ResultGroup} from './model';
+export function BedsideSource({source}:{source:Evidence}){return <details><summary>Source · {source.fact.id} · revision {source.fact.revision}</summary><p>{source.superseded?'Superseded':'Retained revision'} · {String(source.fact.record_status??'Status not recorded')} · {String(source.fact.report_status??'')}</p><pre>{JSON.stringify(source.fact,null,2)}</pre></details>;}
+export function ResultHistory({group}:{group:ResultGroup}){return <details><summary>Earlier values &amp; sources</summary>{group.readings.map((r,n)=><div key={key(pin(r.source))+n}><p>{r.value} · {timeLabel(r.time)}{r.source.superseded?' · Superseded revision':!r.eligible?' · Needs source review':''}</p>{r.qualifications.map(q=><small key={q}>{q}</small>)}<BedsideSource source={r.source}/></div>)}</details>;}

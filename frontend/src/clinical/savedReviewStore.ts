@@ -1,6 +1,6 @@
 import {parseRF2JSON} from '../api/rf2JSON';
 
-export type ReviewDomain='M7'|'M8'|'M9'|'M11'|'M12'|'M13'|'M14'|'M15'|'M16'|'M17'|'M20'|'M21';
+export type ReviewDomain='BEDSIDE'|'M7'|'M8'|'M9'|'M11'|'M12'|'M13'|'M14'|'M15'|'M16'|'M17'|'M20'|'M21';
 export interface ReviewScope {domain:ReviewDomain;patient:string;encounter:string;repository:string}
 export interface SavedReview<T=Record<string,unknown>> {
  format:'clinrx-local-review';version:1;id:string;domain:ReviewDomain;patient:string;encounter:string;repository:string;
